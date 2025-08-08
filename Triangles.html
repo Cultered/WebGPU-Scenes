@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <title>WebGL Moving Points with Proximity Lines</title>
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+    }
+
+    canvas {
+      display: block;
+      background-color: #eee;
+      overflow: hidden;
+      filter: blur(0px); /* Apply blur to the canvas */
+    }
+  </style>
+</head>
+
+<body>
+  <canvas id="glcanvas"></canvas>
+
+  <script type="text/javascript">
+    const canvas = document.getElementById("glcanvas");
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    const gl = canvas.getContext("webgl");
+    const n = 200;
+    const maxDistance = 90;
+
+    if (!gl) {
+      alert("WebGL not supported");
+    }
+
+    // Vertex shader for points and lines
+    const vertexShaderSrc = `
+  attribute vec3 a_position;
+  uniform vec2 u_resolution;
+  varying float v_brightness;
+  void main() {
+    vec2 zeroToOne = vec2(a_position.x,a_position.y) / u_resolution;
+    vec2 clipSpace = zeroToOne * 2.0 - 1.0;
+    gl_Position = vec4(clipSpace * vec2(1, -1), 0, 1);
+    gl_PointSize = 4.0;
+    v_brightness = a_position.z;
+  }
+`;
+
+    // Fragment shader for points and lines
+    const fragmentShaderSrc = `
+  precision mediump float;
+  varying float v_brightness;
+  uniform vec3 u_color;
+  void main() {
+    gl_FragColor = vec4(u_color, v_brightness);
+  }
+`;
+
+    function createShader(gl, type, source) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        console.error(gl.getShaderInfoLog(shader));
+        gl.deleteShader(shader);
+        return null;
+      }
+      return shader;
+    }
+
+    function createProgram(gl, vertexShader, fragmentShader) {
+      const program = gl.createProgram();
+      gl.attachShader(program, vertexShader);
+      gl.attachShader(program, fragmentShader);
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        console.error(gl.getProgramInfoLog(program));
+        return null;
+      }
+      return program;
+    }
+
+    const vertexShader = createShader(gl, gl.VERTEX_SHADER, vertexShaderSrc);
+    const fragmentShader = createShader(gl, gl.FRAGMENT_SHADER, fragmentShaderSrc);
+    const program = createProgram(gl, vertexShader, fragmentShader);
+
+    const posAttribLoc = gl.getAttribLocation(program, "a_position");
+    const resUniformLoc = gl.getUniformLocation(program, "u_resolution");
+    const colorUniformLoc = gl.getUniformLocation(program, "u_color");
+
+    const positionBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+    const points = Array.from({ length: n }, () => ({
+      x: Math.random() * canvas.width,
+      y: Math.random() * canvas.height,
+      vx: (Math.random() - 0.5) * 2.5,
+      vy: (Math.random() - 0.5) * 1.5,
+    }));
+    const triangleCount = 3; // how many triangles you want
+    // Generate triangle indices based on proximity at startup
+    const triangleIndices = [];
+    const seenTriplets = new Set();
+
+    function distance(p1, p2) {
+      const dx = p1.x - p2.x;
+      const dy = p1.y - p2.y;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+
+    // Generate triangles from proximity
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        if (distance(points[i], points[j]) > maxDistance) continue;
+        for (let k = j + 1; k < n; k++) {
+          if (
+            distance(points[i], points[k]) < maxDistance &&
+            distance(points[j], points[k]) < maxDistance &&
+            i % 2 == 0 && j % 3 == 0 && k % 4 == 0
+          ) {
+            // Sort indices to ensure uniqueness
+            const triplet = [i, j, k].sort((a, b) => a - b);
+            const key = triplet.join(",");
+            if (!seenTriplets.has(key)) {
+              triangleIndices.push(triplet);
+              seenTriplets.add(key);
+            }
+          }
+        }
+      }
+    }
+
+
+    let time = 0;
+
+    let mouse = { x: -9999, y: -9999 }; // initially far away
+    const mouseInfluenceRadius = 100;   // pixels
+    const mouseAttractionStrength = 0.05;
+    canvas.addEventListener("mousemove", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      mouse.x = e.clientX - rect.left;
+      mouse.y = e.clientY - rect.top;
+    });
+    canvas.addEventListener("mouseleave", () => {
+      mouse.x = -9999;
+      mouse.y = -9999;
+    });
+
+
+    function updatePositions() {
+      time += 0.01; // Increment time for continuous motion
+
+      for (let i = 0; i < points.length; i++) {
+        let p = points[i];
+
+        // More complex, still periodic movement with layered trigonometric functions
+        let t = time + i;
+        let xOffset = Math.cos(t) * p.vx + Math.sin(t * 0.5 + i * 0.3) * p.vx * 0.5;
+        let yOffset = Math.sin(t) * p.vy + Math.cos(t * 0.7 + i * 0.2) * p.vy * 0.5;
+
+        p.x += xOffset;
+        p.y += yOffset;
+        const dx = mouse.x - p.x;
+        const dy = mouse.y - p.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+
+        if (dist < mouseInfluenceRadius) {
+          const factor = (1 - dist / mouseInfluenceRadius) * mouseAttractionStrength;
+          p.x += dx * factor;
+          p.y += dy * factor;
+        }
+      }
+    }
+
+
+    function drawScene() {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(0.0, 0.0, 0.0, 0.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+
+      gl.useProgram(program);
+      gl.enableVertexAttribArray(posAttribLoc);
+      gl.uniform2f(resUniformLoc, canvas.width, canvas.height);
+
+      // Draw lines between close points
+      const linePositions = [];
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          const dx = points[i].x - points[j].x;
+          const dy = points[i].y - points[j].y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const brightness = 1 - dist / maxDistance // Brightness based on distance
+          if (dist < maxDistance) {
+            linePositions.push(points[i].x, points[i].y, brightness);
+            linePositions.push(points[j].x, points[j].y, brightness);
+          }
+        }
+      }
+      const trianglePositions = [];
+      for (let tri of triangleIndices) {
+        const [i, j, k] = tri;
+        const pi = points[i];
+        const pj = points[j];
+        const pk = points[k];
+
+        // Calculate pairwise distances
+        const d1 = Math.hypot(pi.x - pj.x, pi.y - pj.y);
+        const d2 = Math.hypot(pj.x - pk.x, pj.y - pk.y);
+        const d3 = Math.hypot(pk.x - pi.x, pk.y - pi.y);
+        const avgDist = (d1 + d2 + d3) / 3;
+
+        // Normalize brightness: closer triangles = brighter
+        const brightness = 1.0 - Math.min(avgDist / maxDistance, 1.0); // clamp to [0,1]
+
+        trianglePositions.push(pi.x, pi.y, brightness);
+        trianglePositions.push(pj.x, pj.y, brightness);
+        trianglePositions.push(pk.x, pk.y, brightness);
+      }
+
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(trianglePositions), gl.STATIC_DRAW);
+      gl.vertexAttribPointer(posAttribLoc, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform3f(colorUniformLoc, 0.01, 0.01, 0.01);
+      gl.drawArrays(gl.TRIANGLES, 0, trianglePositions.length / 3);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(linePositions), gl.STATIC_DRAW);
+      gl.vertexAttribPointer(posAttribLoc, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform3f(colorUniformLoc, 0.0, 0.0, 0.0);
+      gl.drawArrays(gl.LINES, 0, linePositions.length / 3);
+
+      // Draw points
+      const pointPositions = [];
+      for (let p of points) {
+        pointPositions.push(p.x, p.y, 1);
+      }
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pointPositions), gl.STATIC_DRAW);
+      gl.vertexAttribPointer(posAttribLoc, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform3f(colorUniformLoc, .3, .3, .3);
+      gl.drawArrays(gl.POINTS, 0, n);
+
+    }
+
+    function render() {
+      updatePositions();
+      drawScene();
+      requestAnimationFrame(render);
+    }
+    render();
+  </script>
+</body>
+
+</html>
